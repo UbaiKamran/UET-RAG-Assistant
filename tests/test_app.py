@@ -14,7 +14,7 @@ import groq
 import httpx
 
 from app import rag_chain, ui
-from app.prompts import NOT_FOUND, system_prompt
+from app.prompts import NOT_FOUND, build_user_prompt, system_prompt
 from config import GROQ_MODELS, MAX_CHUNK_TOKENS, PDF_PATH, PROSPECTUS_PAGES
 from ingestion.chunker import chunk_blocks
 from ingestion.pdf_parser import Block, _parse_page
@@ -123,14 +123,23 @@ class Generation(unittest.TestCase):
         return reply, lambda: "".join(reply.stream()), client, search
 
     def test_streams(self):
-        reply, text, *_ = self.run_answer([events("Rs ", "54,050")])
-        self.assertEqual(text(), "Rs 54,050")
+        reply, text, *_ = self.run_answer([events("Rs ", "54,050 (p.", " 240)")])
+        self.assertEqual(text(), "Rs 54,050 (p. 240)")
         self.assertEqual(reply.model, GROQ_MODELS[0])
 
     def test_falls_back_when_model_is_retired_or_limited(self):
         for error in (http_error(groq.NotFoundError, 404), http_error(groq.RateLimitError, 429)):
-            reply, text, *_ = self.run_answer([error, events("ok")])
-            self.assertEqual((text(), reply.model, reply.error), ("ok", GROQ_MODELS[1], False))
+            reply, text, *_ = self.run_answer([error, events("ok (p. 240)")])
+            self.assertEqual((text(), reply.model, reply.error), ("ok (p. 240)", GROQ_MODELS[1], False))
+
+    def test_answer_without_pages_lists_the_pages_searched(self):
+        for uncited in ("Rs 54,050", "Rs 54,050 (p. 999)"):         # none, or a page that was never retrieved
+            reply, text, *_ = self.run_answer([events(uncited)])
+            full = text()
+            self.assertTrue(full.endswith("*Prospectus pages searched for this answer: p. 240*"), full)
+            self.assertEqual([s.page_num for s in rag_chain.cited_sources(full, reply.sources)], [240])
+        _, text, *_ = self.run_answer([events(NOT_FOUND)])
+        self.assertEqual(text(), NOT_FOUND)
 
     def test_all_models_down_gives_a_clean_message(self):
         reply, text, *_ = self.run_answer([http_error(groq.RateLimitError, 429)] * len(GROQ_MODELS))
@@ -147,6 +156,14 @@ class Generation(unittest.TestCase):
         history = [{"role": "user", "content": "first semester fee?"}, {"role": "assistant", "content": "Rs 54,050"}]
         *_, search = self.run_answer([rewritten], "and what about hostel?", history)
         search.assert_called_once_with("What is the hostel fee?")
+
+    def test_urdu_question_asks_for_an_urdu_reply(self):
+        rewritten = NS(choices=[NS(message=NS(content="What is the first semester fee?"))])
+        for question, wanted in (("First semester ki fee kitni hai?", "in Roman Urdu.)"), ("فیس کتنی ہے؟", "in Urdu.)")):
+            reply, *_ = self.run_answer([rewritten], question)
+            self.assertIn(wanted, reply._messages[-1]["content"])
+        reply, *_ = self.run_answer([], "What is the first semester fee?")
+        self.assertNotIn("Write the reply", reply._messages[-1]["content"])
 
     def test_two_part_question_searches_both_parts(self):
         *_, search = self.run_answer([], "Who is the HOD of civil engineering and what programs are offered?", None)
@@ -171,6 +188,22 @@ class Generation(unittest.TestCase):
         self.assertEqual(clean("Yes (p. 197) ", "【Pass", "age 4】", ".\n\n", "Next"), "Yes (p. 197).\n\nNext")
         self.assertEqual(clean("Fee ", "【p. 240】."), "Fee (p. 240).")
         self.assertEqual(clean("a", " b", " \n", "c 【open"), "a b \nc 【open")
+        for messy, tidy in (
+            ("Yes (Passage 1†p. 197).", "Yes (p. 197)."), ("Yes 【Passage 1†p. 197】.", "Yes (p. 197)."),
+            ("Yes (Passage\u202f1†p.\u202f197).", "Yes (p.\u202f197)."), ("Yes 【1†p. 197】.", "Yes (p. 197)."),
+            ("Min 50 % (Passage 1, p. 20; Passage 2, p. 20).", "Min 50 % (p. 20)."),
+            ("Both (Passage 1, p. 8; Passage 2, p. 39).", "Both (p. 8; p. 39)."), ("Yes (Passages 1 and 4).", "Yes."),
+            ("| First year = 50 % <br> Matric = 17 % |", "| First year = 50 %, Matric = 17 % |"),
+            ("| • Test<br>• Matric<br/>• Inter |", "| • Test, Matric, Inter |"),
+            ("B.Sc. (Hons) [LHR] and 5 < 6, x <b", "B.Sc. (Hons) [LHR] and 5 < 6, x <b"),
+        ):
+            self.assertEqual(clean(messy), tidy)
+            self.assertEqual(clean(*messy), tidy)               # one character at a time
+
+    def test_model_never_sees_passage_numbers(self):
+        prompt = build_user_prompt([chunk(8), chunk(240)], "fee?")
+        self.assertIn("[p. 240 | UET > Fees]", prompt)
+        self.assertNotRegex(prompt, r"Passage \d")
 
     def test_prompt_has_the_exact_refusal(self):
         self.assertIn(NOT_FOUND, system_prompt())

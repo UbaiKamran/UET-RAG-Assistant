@@ -63,8 +63,15 @@ _ROMAN_URDU = re.compile(
     r"ka|ki|ke|ko|aur|mujhe|liye|karna|sakt[aei])\b", re.I)
 
 
+def _urdu(question: str) -> str:
+    """"Urdu", "Roman Urdu", or "" for anything else."""
+    if re.search(r"[\u0600-\u06FF]", question):
+        return "Urdu"
+    return "Roman Urdu" if len(_ROMAN_URDU.findall(question)) >= 2 else ""
+
+
 def _needs_rewrite(question: str, history: List[dict]) -> bool:
-    if re.search(r"[\u0600-\u06FF]", question) or len(_ROMAN_URDU.findall(question)) >= 2:
+    if _urdu(question):
         return True
     return bool(history) and (len(question.split()) <= 4 or bool(_FOLLOW_UP.search(question)))
 
@@ -116,15 +123,29 @@ def find_passages(query: str) -> List[RetrievedChunk]:
 # Answering
 # ---------------------------------------------------------------------------
 
+_NUMBERS = r"\d+(?:\s*(?:,|and|&)\s*\d+)*"
+_TIDY = [
+    # 【Passage 1†p. 197】 -> (Passage 1†p. 197), and 【Passage 4】 -> nothing
+    (re.compile(r"\s*【([^】]*)】"), lambda m: f" ({m[1].strip()})" if _PAGE.search(m[1]) else ""),
+    (re.compile(rf"\s*[(\[](?:see\s+)?passages?\s*{_NUMBERS}[)\]]", re.I), ""),
+    # (Passage 1†p. 197) and (1†p. 197) -> (p. 197)
+    (re.compile(rf"\b(?:passages?\s*{_NUMBERS}\s*[†|,:;]?|\d+\s*†)\s*(?=p(?:p|ages?|g)?\.?\s*\d)", re.I), ""),
+    (re.compile(r"\b(p\.\s*\d+)(?:\s*[;,]\s*\1\b)+"), r"\1"),             # (p. 20; p. 20) -> (p. 20)
+    (re.compile(r"[ \t]*<br\s*/?>[ \t]*(?:•[ \t]*)?(?=[^ \t•])", re.I), ", "),
+]
+_UNFINISHED = re.compile(r"[(\[【][^)\]】]{0,120}$|<[br\s/]{0,5}>?[ \t]*•?[ \t]*$", re.I)
+
+
 def clean_markers(tokens: Iterator[str]) -> Iterator[str]:
-    """gpt-oss sometimes adds its own tags: drop 【Passage 4】, turn 【p. 197】 into (p. 197)."""
+    """Tidy what the model writes while it streams: only (p. 197) style citations, no HTML line breaks."""
     held = ""
     for token in tokens:
         held += token
-        held = re.sub(r"\s*【([^】]*)】", lambda m: f" ({m[1].strip()})" if _PAGE.search(m[1]) else "", held)
-        # Keep back an unfinished tag, and spaces that may turn out to precede one
-        cut = held.find("【") if "【" in held else len(held)
-        cut = len(held[:cut].rstrip())
+        for pattern, replacement in _TIDY:
+            held = pattern.sub(replacement, held)
+        # Keep back an unfinished tag or bracket, and spaces that may turn out to precede one
+        unfinished = _UNFINISHED.search(held)
+        cut = len(held[:unfinished.start() if unfinished else len(held)].rstrip())
         if cut:
             yield held[:cut]
             held = held[cut:]
@@ -151,7 +172,7 @@ class Answer:
             return
         reason = "The answer service is unavailable right now. Please try again in a moment."
         for model in GROQ_MODELS:
-            started = False
+            started, text = False, ""
             try:
                 events = get_client().chat.completions.create(
                     model=model, messages=self._messages, temperature=TEMPERATURE,
@@ -164,8 +185,13 @@ class Answer:
                     token = event.choices[0].delta.content
                     if token:
                         started, self.model = True, model
+                        text += token
                         yield token
                 if started:
+                    if NOT_FOUND not in text and not cited_sources(text, self.sources):
+                        logger.warning("%s cited no page", model)
+                        pages = sorted({s.page_num for s in self.sources})
+                        yield f"\n\n*Prospectus pages searched for this answer: {', '.join(f'p. {p}' for p in pages)}*"
                     if finish == "length":
                         yield "\n\n*(Answer shortened. Ask about one part for more detail.)*"
                     return
@@ -204,6 +230,8 @@ def answer(question: str, history: Optional[List[dict]] = None) -> Answer:
         return Answer(question, search_query, _fixed=NOT_FOUND)
 
     asked = question if search_query == question else f"{question}\n(meaning: {search_query})"
+    if _urdu(question):         # the passages and the translation are English, which pulls the reply into English
+        asked += f"\n(Write the reply in {_urdu(question)}.)"
     messages = [{"role": "system", "content": system_prompt()}, *_trim(history),
                 {"role": "user", "content": build_user_prompt(chunks, asked)}]
     return Answer(question, search_query, chunks, _messages=messages)

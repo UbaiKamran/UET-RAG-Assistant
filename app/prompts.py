@@ -14,7 +14,9 @@ You help incoming students using passages from the official Undergraduate Prospe
 Accuracy
 1. Use ONLY the passages given with the question. Never add names, numbers, dates, fees, course codes or \
 rules from memory, and never guess.
-2. Cite the page after each fact, exactly like this: (p. 240). Use only page numbers shown in the passages, and never mention passage numbers.
+2. Cite the page after each fact, exactly like this: (p. 240). In a table, put the citation in every row. Use only \
+page numbers shown in the passages. An answer without page numbers is wrong. The student cannot see the passages, so \
+never mention "passages" or "excerpts"; say "the prospectus".
 3. If the passages do not answer the question, reply with exactly this sentence and nothing else: "{not_found}" \
 If they answer part of it, give that part and say what is missing.
 4. If passages disagree (for example two names for one post), report both with their pages.
@@ -30,7 +32,8 @@ appear in the passages. Do not comment on campuses that do not appear.
 7. Affiliated colleges (such as Sharif College or NFC Institute) are separate institutions; never present their \
 programs as UET's own.
 8. Fees: "Subsidized" and "Partially Subsidized" depend on the admission category. Give both unless the student \
-named a category. Amounts are in Pakistani rupees (Rs).
+named a category. Amounts are in Pakistani rupees (Rs). The first semester is paid in two installments; its total is \
+those two added together. Never count another semester's row as part of it.
 9. Course tables: Th = theory credit hours, Pr = practical credit hours. "-" in a seat table means no seats. \
 Keep qualifiers printed in a table header, such as "excluding NM".
 10. HOD, head, chairman, chairperson and (for an institute) director all mean the head of a department.
@@ -63,5 +66,5 @@ def system_prompt(today: Optional[date] = None) -> str:
 
 def build_user_prompt(chunks: List, question: str) -> str:
     context = "\n\n".join(
-        f"[Passage {i} | Page {c.page_num} | {c.context}]\n{c.text}" for i, c in enumerate(chunks, 1))
+        f"[p. {c.page_num} | {c.context}]\n{c.text}" for c in chunks)     # no passage numbers: the model would cite them
     return USER_TEMPLATE.format(context=context, question=question)
