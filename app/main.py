@@ -26,9 +26,18 @@ def server_state() -> dict:
     return {"ready": False}         # shared by every visitor
 
 
-@st.cache_resource(show_spinner=False)
-def load_engine():
-    """Load models and index once per server, not once per visitor."""
+def code_version() -> int:
+    """Changes when the code is updated, so a push to the hosted app replaces the engine kept in memory."""
+    root = Path(__file__).resolve().parent.parent
+    files = [root / "config.py", *(root / "app").glob("*.py"), *(root / "retrieval").glob("*.py")]
+    return max(f.stat().st_mtime_ns for f in files)
+
+
+@st.cache_resource(show_spinner=False, max_entries=1)
+def load_engine(version: int):
+    """Load models and index once per server and code version, not once per visitor."""
+    for name in [m for m in sys.modules if m.split(".")[0] in ("app", "config", "retrieval")]:
+        del sys.modules[name]               # otherwise Python hands back the code from before the update
     st.secrets.load_if_toml_exists()        # when hosted, the Groq key comes from Streamlit's secrets
     from app import rag_chain
     from retrieval.retriever import warm_up
@@ -88,7 +97,7 @@ notice = st.empty()
 try:
     if not server_state()["ready"]:
         notice.html(ui.loading())
-    engine = load_engine()
+    engine = load_engine(code_version())
     notice.empty()
 except Exception as exc:
     logger.exception("Startup failed")
