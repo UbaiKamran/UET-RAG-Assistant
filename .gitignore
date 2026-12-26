@@ -1,0 +1,40 @@
+# Secrets / local env
+.env
+.env.local
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Virtualenv
+venv313/
+venv/
+.venv/
+
+# data/chroma_db/ (the search index, 28 MB) is committed on purpose: the hosted app needs it
+
+# Source PDF (place locally; rebuild index after adding)
+prospectus.pdf
+
+
+
+# Logs / local feedback
+logs/
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+
+# Local backups / secrets
+_backup_*/
+.streamlit/secrets.toml
+*.swp
+.DS_Store
+Thumbs.db

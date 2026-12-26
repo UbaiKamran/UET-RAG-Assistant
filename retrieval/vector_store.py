@@ -1,177 +1,93 @@
-"""
-retrieval/vector_store.py
-
-ChromaDB interface — initialisation, upsertion, and raw query.
-
-The collection is persisted to disk at CHROMA_DIR so it only needs to be
-built once (via build_index.py).  The Chainlit app opens the same persisted
-collection read-only at chat time.
-"""
+"""retrieval/vector_store.py - ChromaDB persistence for the prospectus chunks."""
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from functools import lru_cache
+from typing import Dict, List, Tuple
 
 import chromadb
+from chromadb.config import Settings
 
-# Settings import path changed between chromadb versions — handle both
-try:
-    from chromadb.config import Settings
-except ImportError:
-    try:
-        from chromadb import Settings
-    except ImportError:
-        Settings = None  # very new chromadb — Settings not needed
-
-from config import CHROMA_DIR, COLLECTION_NAME
+from config import CHROMA_DIR, COLLECTION_NAME, EMBEDDING_MODEL
 from ingestion.chunker import Chunk
 from retrieval.embedder import embed_texts
 
 logger = logging.getLogger(__name__)
+_REBUILD = "Run:  python scripts/build_index.py"
 
 
-# ---------------------------------------------------------------------------
-# Client / collection helpers
-# ---------------------------------------------------------------------------
-
-def get_client() -> chromadb.PersistentClient:
-    """Return a persistent ChromaDB client pointing to CHROMA_DIR."""
-    kwargs = {"path": CHROMA_DIR}
-    if Settings is not None:
-        try:
-            kwargs["settings"] = Settings(anonymized_telemetry=False)
-        except Exception:
-            pass  # newer chromadb ignores unknown settings fields
-    return chromadb.PersistentClient(**kwargs)
+@lru_cache(maxsize=1)
+def get_client():
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    return chromadb.PersistentClient(path=str(CHROMA_DIR), settings=Settings(anonymized_telemetry=False))
 
 
-
-def get_or_create_collection(client: Optional[chromadb.PersistentClient] = None):
-    """Return (or create) the main prospectus collection."""
-    if client is None:
-        client = get_client()
-    collection = client.get_or_create_collection(
-        name=COLLECTION_NAME,
-        metadata={"hnsw:space": "cosine"},   # cosine distance
-    )
-    logger.info(
-        "Collection '%s' ready — existing items: %d",
-        COLLECTION_NAME,
-        collection.count(),
-    )
-    return collection
-
-
-# ---------------------------------------------------------------------------
-# Upsertion
-# ---------------------------------------------------------------------------
-
-def upsert_chunks(chunks: List[Chunk], batch_size: int = 128) -> None:
+def replace_index(chunks: List[Chunk]) -> int:
     """
-    Embed and upsert all Chunk objects into ChromaDB.
+    Replace the whole index with `chunks`.
 
-    Uses batched upsertion to stay within ChromaDB memory limits.
-    Idempotent: re-running overwrites existing entries with the same chunk_id.
+    Everything is embedded and written under a temporary name first, so a crash
+    part-way leaves the previous index usable, and re-running never duplicates.
     """
-    client     = get_client()
-    collection = get_or_create_collection(client)
-
-    logger.info("Upserting %d chunks (batch_size=%d)…", len(chunks), batch_size)
-
-    for start in range(0, len(chunks), batch_size):
-        batch = chunks[start : start + batch_size]
-        texts = [c.text for c in batch]
-
-        # Compute embeddings for this batch
-        vecs = embed_texts(texts, show_progress=False)
-
-        ids        = [c.chunk_id for c in batch]
-        embeddings = [v.tolist() for v in vecs]
-        metadatas  = [
-            {
-                "section_title": c.section_title,
-                "page_num":      c.page_num,
-                "content_type":  c.content_type,
-                "department":    c.department,
-                "has_table":     str(c.has_table),   # Chroma metadata must be str/int/float
-                "ocr":           str(c.ocr),
-            }
-            for c in batch
-        ]
-
-        collection.upsert(
-            ids=ids,
-            embeddings=embeddings,
-            documents=texts,
-            metadatas=metadatas,
+    client = get_client()
+    names = {c.name for c in client.list_collections()}
+    known: Dict[str, list] = {}         # vectors of chunks that have not changed
+    if COLLECTION_NAME in names:
+        old = client.get_collection(COLLECTION_NAME)
+        if (old.metadata or {}).get("embedding_model") == EMBEDDING_MODEL:
+            got = old.get(include=["embeddings"])
+            known = {i: v.tolist() for i, v in zip(got["ids"], got["embeddings"])}
+    todo = [c for c in chunks if c.chunk_id not in known]
+    print(f"      {len(chunks) - len(todo)} unchanged, {len(todo)} to embed", flush=True)
+    if todo:
+        for c, v in zip(todo, embed_texts([c.embed_text for c in todo], show_progress=True)):
+            known[c.chunk_id] = v.tolist()
+    tmp = f"{COLLECTION_NAME}_new"
+    if tmp in names:
+        client.delete_collection(tmp)
+    col = client.create_collection(tmp, metadata={"hnsw:space": "cosine", "embedding_model": EMBEDDING_MODEL})
+    for a in range(0, len(chunks), 256):
+        part = chunks[a:a + 256]
+        col.add(
+            ids=[c.chunk_id for c in part],
+            embeddings=[known[c.chunk_id] for c in part],
+            documents=[c.text for c in part],
+            metadatas=[{
+                "context": c.context, "section_title": c.section_title, "chapter": c.chapter,
+                "campus": c.campus, "program": c.program, "page_num": c.page_num,
+                "content_type": c.content_type, "has_table": c.has_table,
+            } for c in part],
         )
-        logger.info(
-            "  Upserted batch %d-%d", start + 1, min(start + batch_size, len(chunks))
-        )
-
-    logger.info("Upsert complete. Total items in collection: %d", collection.count())
-
-
-def delete_by_page_nums(page_nums: List[int]) -> int:
-    """
-    Delete all chunks whose page_num metadata is in `page_nums`.
-    Returns the number of deleted ids.
-    """
-    if not page_nums:
-        return 0
-    client     = get_client()
-    collection = get_or_create_collection(client)
-    res = collection.get(
-        where={"page_num": {"$in": list(page_nums)}},
-        include=[],
-    )
-    ids = res.get("ids") or []
-    if ids:
-        collection.delete(ids=ids)
-        logger.info("Deleted %d chunks for pages %s", len(ids), page_nums)
-    return len(ids)
+    if col.count() != len(chunks):
+        raise RuntimeError(f"Only {col.count()} of {len(chunks)} chunks were stored; the old index was kept.")
+    if COLLECTION_NAME in names:
+        client.delete_collection(COLLECTION_NAME)
+    col.modify(name=COLLECTION_NAME)
+    return col.count()
 
 
-# ---------------------------------------------------------------------------
-# Query
-# ---------------------------------------------------------------------------
-
-def query_collection(
-    query_embedding: List[float],
-    n_results: int = 10,
-    where: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """
-    Run a vector similarity query against the persisted collection.
-
-    Parameters
-    ----------
-    query_embedding : pre-computed query vector (list of floats)
-    n_results       : how many results to return
-    where           : optional ChromaDB metadata filter dict
-
-    Returns
-    -------
-    Raw ChromaDB query result dict with keys:
-      ids, documents, metadatas, distances
-    """
-    client     = get_client()
-    collection = get_or_create_collection(client)
-
-    kwargs: Dict[str, Any] = {
-        "query_embeddings": [query_embedding],
-        "n_results":        min(n_results, collection.count() or 1),
-        "include":          ["documents", "metadatas", "distances"],
-    }
-    if where:
-        kwargs["where"] = where
-
-    return collection.query(**kwargs)
+@lru_cache(maxsize=1)
+def get_collection():
+    try:
+        col = get_client().get_collection(COLLECTION_NAME)
+    except Exception as exc:
+        raise RuntimeError(f"The search index has not been built yet. {_REBUILD}") from exc
+    built_with = (col.metadata or {}).get("embedding_model")
+    if built_with != EMBEDDING_MODEL:
+        raise RuntimeError(f"The index was built with '{built_with or 'an older version'}' but config.py uses "
+                           f"'{EMBEDDING_MODEL}'. {_REBUILD}")
+    if not col.count():
+        raise RuntimeError(f"The search index is empty. {_REBUILD}")
+    return col
 
 
-def collection_count() -> int:
-    """Return the total number of chunks in the persisted collection."""
-    client     = get_client()
-    collection = get_or_create_collection(client)
-    return collection.count()
+def all_chunks() -> Dict[str, Tuple[str, dict]]:
+    """Every stored chunk as id -> (text, metadata); used by the keyword index."""
+    got = get_collection().get(include=["documents", "metadatas"])
+    return {i: (d, m) for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])}
+
+
+def vector_search(query_vector: List[float], n: int) -> List[str]:
+    """Ids of the `n` nearest chunks, best first."""
+    return get_collection().query(query_embeddings=[query_vector], n_results=n, include=["distances"])["ids"][0]

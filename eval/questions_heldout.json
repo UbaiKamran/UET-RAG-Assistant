@@ -1,0 +1,22 @@
+[
+ {"q":"can i change my department after first year","pages":[224],"must":["change in discipline","minimum admission merit"]},
+ {"q":"if i get lower preference admission can i still wait for next merit list","pages":[30],"must":["lower preference","next merit lists"]},
+ {"q":"is there any offer letter sent to selected students?","pages":[30],"must":["no written offer letter"]},
+ {"q":"who is director of IB&M","pages":[158,8],"must":["Nasir Malik"]},
+ {"q":"city and regional planning chairman name","pages":[125,8],"must":["Obaidullah Nadeem"]},
+ {"q":"What language are the exams in?","pages":[219],"must":["medium of instructions","English"]},
+ {"q":"what is an I grade","pages":[223,222],"must":["Incomplete"]},
+ {"q":"DAE electrical technology students can apply in which program under category P?","pages":[19],"must":["Electrical Engineering Technology","Category “P”"],"alt":["Electrical Technology, Electrical Engineering Technology"]},
+ {"q":"phd programs in environmental engineering","pages":[85],"must":["Ph.D. in Environmental Engineering"]},
+ {"q":"total seats of mechanical engineering in narowal","pages":[241],"must":["NWL","Mechanical Engineering","92"]},
+ {"q":"fees of 5th semester for A1 category","pages":[240],"must":["86,580"]},
+ {"q":"courses in final semester of computer engineering","pages":[47],"must":["Semester 8"],"alt":["Year 4, Semester 8"]},
+ {"q":"2nd semester subjects for chemical engineering","pages":[91],"must":["ChE-108","Chemical Process Industries"]},
+ {"q":"contact number of senior warden","pages":[248],"must":["042-99029225"]},
+ {"q":"walk in admission dates","pages":[14],"must":["11-09-2026"]},
+ {"q":"hostel allotment date","pages":[14],"must":["05-10-2026"]},
+ {"q":"who is the controller of examinations","pages":[6],"must":["Zargham Nusrat"]},
+ {"q":"girls hostel in narowal","pages":[247],"must":["Fatima, Qasim, Girls Hostel"]},
+ {"q":"punishment for breaking university rules maximum fine","pages":[236],"must":["Fine up to Rs"]},
+ {"q":"software engineering labs or programs offered at computer science department ksk","pages":[184,185,186],"must":["Software Engineering"]}
+]

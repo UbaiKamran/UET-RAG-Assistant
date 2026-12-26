@@ -1,62 +1,54 @@
-"""
-retrieval/embedder.py
-
-Thin wrapper around sentence-transformers for encoding text into dense vectors.
-The model is loaded once and cached for the lifetime of the process.
-"""
+"""retrieval/embedder.py - local sentence-transformers embeddings (no API cost)."""
 
 from __future__ import annotations
 
 import logging
+import os
 from functools import lru_cache
 from typing import List
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
-from config import EMBEDDING_MODEL
+from config import EMBEDDING_MODEL, QUERY_PREFIX
 
 logger = logging.getLogger(__name__)
 
 
+def load_cached_first(factory):
+    """Load a Hugging Face model from disk; go online only if it isn't downloaded yet."""
+    try:
+        return factory(local_files_only=True)
+    except Exception:
+        if os.getenv("HF_HUB_OFFLINE") == "1":
+            raise
+        logger.info("Model not cached yet - downloading (first run only)")
+        return factory(local_files_only=False)
+
+
 @lru_cache(maxsize=1)
-def _get_model() -> SentenceTransformer:
-    """Load (and cache) the sentence-transformer model."""
-    logger.info("Loading embedding model: %s", EMBEDDING_MODEL)
-    model = SentenceTransformer(EMBEDDING_MODEL)
-    logger.info("Embedding model loaded (dim=%d)", model.get_sentence_embedding_dimension())
-    return model
+def get_model():
+    from sentence_transformers import SentenceTransformer
+    logger.info("Loading embedding model %s", EMBEDDING_MODEL)
+    return load_cached_first(lambda **kw: SentenceTransformer(EMBEDDING_MODEL, device="cpu", **kw))
 
 
-def embed_texts(texts: List[str], batch_size: int = 64, show_progress: bool = False) -> np.ndarray:
-    """
-    Encode a list of strings into a 2-D float32 numpy array.
+def max_tokens() -> int:
+    return get_model().max_seq_length
 
-    Parameters
-    ----------
-    texts         : list of strings to encode
-    batch_size    : mini-batch size (tune down if RAM is tight)
-    show_progress : display tqdm progress bar
 
-    Returns
-    -------
-    np.ndarray of shape (len(texts), embedding_dim)
-    """
-    model = _get_model()
-    embeddings = model.encode(
-        texts,
-        batch_size=batch_size,
-        show_progress_bar=show_progress,
-        convert_to_numpy=True,
-        normalize_embeddings=True,   # normalise for cosine similarity
-    )
-    return embeddings.astype(np.float32)
+def count_tokens(text: str) -> int:
+    return len(get_model().tokenizer.encode(text, add_special_tokens=False, verbose=False))
+
+
+def embed_texts(texts: List[str], batch_size: int = 16, show_progress: bool = False) -> np.ndarray:
+    return get_model().encode(texts, batch_size=batch_size, show_progress_bar=show_progress,
+                              convert_to_numpy=True, normalize_embeddings=True).astype(np.float32)
+
+
+@lru_cache(maxsize=256)
+def _embed_query(query: str) -> tuple:
+    return tuple(embed_texts([QUERY_PREFIX + query])[0].tolist())
 
 
 def embed_query(query: str) -> List[float]:
-    """
-    Encode a single query string and return a plain Python list of floats.
-    (ChromaDB expects List[float] for query embeddings.)
-    """
-    vec = embed_texts([query])[0]
-    return vec.tolist()
+    return list(_embed_query(query))

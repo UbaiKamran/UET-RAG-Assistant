@@ -1,0 +1,146 @@
+@import url("https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..750&display=swap");
+
+/* Registered so the cursor position and page number can both be animated.
+   \3c is the less-than sign: Streamlit drops any stylesheet that contains a literal one. */
+@property --at   { syntax: "\3c number>";  inherits: true; initial-value: 240; }
+@property --page { syntax: "\3c integer>"; inherits: true; initial-value: 240; }
+
+:root {
+  --film: #edf1f4;        /* drafting film: page background */
+  --ink: #15233c;
+  --ink-soft: #4b5b74;
+  --line: #c5ced9;
+  --boxwood: #f4c84e;     /* the rule */
+  --boxwood-edge: #d9a520;
+  --hairline: #c8281a;    /* cursor and cited pages */
+}
+
+/* ---- Streamlit chrome ---- */
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stMainBlockContainer"] { max-width: 47rem; padding-top: 1.5rem; padding-bottom: 2rem; }
+[data-testid="stBottomBlockContainer"] { max-width: 47rem; padding-bottom: 1.5rem; }
+[data-testid="stBottom"] > div { background: var(--film); }
+
+/* ---- Top line ---- */
+.brand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .9rem; line-height: 1.5; }
+.brand-name { font-weight: 700; font-stretch: 112%; font-size: 1.05rem; }
+.brand-by { color: var(--ink-soft); font-size: .95rem; }
+
+/* ---- Opening ---- */
+.hero-title {
+  margin: 1.6rem 0 .9rem; padding: 0; max-width: 17ch;
+  font-size: clamp(2.2rem, 7.4vw, 3.4rem); font-weight: 700; font-stretch: 122%;
+  line-height: 1.02; letter-spacing: -.025em; text-wrap: balance;
+}
+.hero-text { margin: 0; max-width: 58ch; font-size: 1.09rem; line-height: 1.55; color: var(--ink-soft); }
+
+/* ---- The slide rule ---- */
+.rule {
+  --at: 240; --page: 240;
+  position: relative; margin: 3.6rem 0 1.2rem; height: 6.1rem;
+  background: var(--boxwood); border-radius: 3px;
+  box-shadow: inset 0 -5px 0 var(--boxwood-edge);
+  color: var(--ink); font-stretch: 78%;
+  transition: --at .7s cubic-bezier(.3, .9, .3, 1), --page .7s cubic-bezier(.3, .9, .3, 1);
+  animation: find-page 3.4s .35s backwards;
+}
+.rule-sections span {
+  position: absolute; top: 0; height: 1.9rem; box-sizing: border-box; padding: .42rem 0 0 .45rem;
+  overflow: hidden; white-space: nowrap; font-size: .84rem; font-weight: 600; line-height: 1.2;
+}
+.rule-sections span + span { border-left: 1.5px solid var(--ink); }
+/* One tick every 2 pages, taller at 10 and 50 */
+.rule-ticks {
+  --step: calc(100% / var(--pages));
+  position: absolute; inset: 1.9rem 0 auto; height: 1.7rem; border-top: 1.5px solid var(--ink);
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--step) * 50 - 1.5px), var(--ink) 0 calc(var(--step) * 50)) 0 0 / 100% 100% no-repeat,
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--step) * 10 - 1px), var(--ink) 0 calc(var(--step) * 10)) 0 0 / 100% 66% no-repeat,
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--step) * 2 - 1px), rgb(21 35 60 / .6) 0 calc(var(--step) * 2)) 0 0 / 100% 36% no-repeat;
+}
+.rule-numbers span {
+  position: absolute; top: 3.75rem; transform: translateX(-50%);
+  font-size: 1rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums;
+}
+.rule-cursor {
+  position: absolute; top: -.6rem; bottom: -.6rem; width: 2.6rem;
+  left: calc(var(--at) / var(--pages) * 100%); transform: translateX(-50%);
+  border: 1.5px solid var(--ink); border-radius: 4px;
+  background: linear-gradient(var(--hairline), var(--hairline)) center / 2px 100% no-repeat, rgb(255 255 255 / .38);
+}
+.rule-page {
+  position: absolute; bottom: calc(100% + .4rem); left: 50%; transform: translateX(-50%);
+  white-space: nowrap; color: var(--hairline); font-size: 1.05rem; font-weight: 700; font-stretch: 100%;
+  font-variant-numeric: tabular-nums; counter-reset: page var(--page);
+}
+.rule-page::after { content: "Page " counter(page); }
+
+/* The last number sits at the very end of the scale */
+.rule-numbers span:last-child { transform: translateX(-92%); }
+
+@keyframes find-page {
+  0%        { --at: 8;   --page: 8;   animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  30%, 38%  { --at: 59;  --page: 59;  animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  66%, 74%  { --at: 197; --page: 197; animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100%      { --at: 240; --page: 240; }
+}
+
+/* ---- Example questions ---- */
+.st-key-examples { gap: 0; }
+.st-key-examples button {
+  justify-content: flex-start; text-align: left; min-height: 3.1rem; padding: .55rem .2rem;
+  background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; color: var(--ink);
+}
+.st-key-examples button > div { justify-content: flex-start; }
+.st-key-examples button p { font-size: 1.05rem; font-weight: 500; }
+.st-key-examples button:hover { background: none; color: var(--hairline); border-color: var(--hairline); }
+.st-key-examples button:active { background: rgb(21 35 60 / .06); }
+
+/* ---- Conversation: the question is a heading, the answer is the text below it ---- */
+[data-testid="stChatMessage"] { padding: 0; gap: 0; background: none; }
+[data-testid^="stChatMessageAvatar"] { display: none; }
+[data-testid="stChatMessageContent"] { min-width: 0; }
+[data-testid="stChatMessageContent"][aria-label*="user"] { margin-top: 1.9rem; }
+[data-testid="stChatMessageContent"][aria-label*="user"] p {
+  font-size: 1.4rem; font-weight: 700; font-stretch: 108%; line-height: 1.28; letter-spacing: -.01em;
+  overflow-wrap: anywhere;
+}
+/* Urdu answers read right to left */
+[data-testid="stChatMessageContent"] :is(p, li) { unicode-bidi: plaintext; text-align: start; }
+[data-testid="stChatMessageContent"][aria-label*="assistant"] :is(p, li) { line-height: 1.62; }
+[data-testid="stChatMessageContent"] table { display: block; max-width: 100%; overflow-x: auto; }
+
+/* ---- Small scale: search progress and cited pages ---- */
+.strip {
+  position: relative; height: .8rem; margin-top: .9rem; border-radius: 2px;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(100% / 25.1 - 1px), var(--ink) 0 calc(100% / 25.1)) 0 0 / 100% 45% no-repeat,
+    var(--boxwood);
+}
+.strip-mark, .strip-cursor { position: absolute; top: -.25rem; bottom: -.25rem; width: 3px; margin-left: -1.5px; background: var(--hairline); }
+.strip-labels { position: relative; height: 1.35rem; margin-top: .35rem; }
+.strip-labels span {
+  position: absolute; left: clamp(var(--half), var(--x), 100% - var(--half)); transform: translateX(-50%); white-space: nowrap;
+  color: var(--hairline); font-size: .92rem; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.is-searching .strip-cursor { animation: sweep 1.5s ease-in-out infinite alternate; }
+.is-fresh .strip-mark { animation: mark .45s calc(var(--n) * 90ms) cubic-bezier(.2, .9, .3, 1.2) backwards; }
+.status { margin: .7rem 0 0; color: var(--ink-soft); }
+@keyframes sweep { from { left: 0; } to { left: 100%; } }
+@keyframes mark { from { transform: scaleY(0) translateY(-1rem); } }
+
+.footer { margin: 1.5rem 0 0; color: var(--ink-soft); font-size: .92rem; line-height: 1.5; }
+.footer a { color: inherit; text-underline-offset: .15em; }
+.stApp :is(button, a, summary):focus-visible { outline: 2px solid #1b4fa8; outline-offset: 2px; }
+
+@media (max-width: 40rem) {
+  .hero-title { margin-top: 2rem; }
+  .rule { margin-top: 3.8rem; }
+  .rule-sections span { font-size: .72rem; padding-left: .25rem; font-stretch: 62%; }
+  .rule-cursor { width: 1.7rem; }
+  .rule-page { transform: translateX(calc(var(--at) / var(--pages) * -100%)); }   /* never past the edge */
+}
+@media (prefers-reduced-motion: reduce) {
+  .rule, .is-fresh .strip-mark { animation: none; transition: none; }
+  .is-searching .strip-cursor { animation: none; left: 50%; }
+}

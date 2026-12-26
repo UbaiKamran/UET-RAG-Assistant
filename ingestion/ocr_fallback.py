@@ -2,8 +2,7 @@
 ingestion/ocr_fallback.py
 
 Renders a single PDF page to an image and runs Tesseract OCR on it.
-Used only when pdfplumber extracts zero text AND zero tables from a page
-(typically scanned/image-only pages).
+Used only for pages with no text at all and no file in data/page_overrides/.
 
 Requires:
   - pymupdf  (pip install pymupdf)

@@ -1,0 +1,15 @@
+[theme]
+base = "light"
+primaryColor = "#1b4fa8"
+backgroundColor = "#edf1f4"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#15233c"
+borderColor = "#c5ced9"
+font = "Archivo, 'Segoe UI', sans-serif"
+baseRadius = "4px"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

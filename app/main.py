@@ -1,137 +1,144 @@
-import sys
-import os
+"""app/main.py - Streamlit chat UI.   Run:  streamlit run app/main.py"""
+
 import json
 import logging
-import asyncio
-from datetime import datetime
-from pathlib import Path
+import sys
 import uuid
+from datetime import datetime, timezone
+from itertools import chain
+from pathlib import Path
 
 import streamlit as st
-from dotenv import load_dotenv
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.rag_chain import rag_stream
-import app.rag_chain as rag_chain
-from config import FEEDBACK_LOG
+from app import ui  # noqa: E402
+from config import FEEDBACK_LOG, MAX_QUESTION_CHARS  # noqa: E402
 
-# ---------------------------------------------------------------------------
-# Bootstrap
-# ---------------------------------------------------------------------------
-load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(name)s | %(message)s")
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("app")
 
-Path(FEEDBACK_LOG).parent.mkdir(parents=True, exist_ok=True)
-
-# ---------------------------------------------------------------------------
-# Streamlit UI
-# ---------------------------------------------------------------------------
 st.set_page_config(page_title="UET Guidance", page_icon="🎓")
 
-st.title("🎓 UET Guidance")
-st.markdown("Ask me anything about UET admissions, departments, faculty, courses, or fees — every answer is grounded directly in the official prospectus, with page citations.")
+
+@st.cache_resource
+def server_state() -> dict:
+    return {"ready": False}         # shared by every visitor
+
+
+@st.cache_resource(show_spinner=False)
+def load_engine():
+    """Load models and index once per server, not once per visitor."""
+    st.secrets.load_if_toml_exists()        # when hosted, the Groq key comes from Streamlit's secrets
+    from app import rag_chain
+    from retrieval.retriever import warm_up
+    rag_chain.get_client()
+    logger.info("Ready: %d passages", warm_up())
+    server_state()["ready"] = True
+    return rag_chain
+
+
+def save_feedback(msg: dict, key: str) -> None:
+    value = st.session_state.get(key)
+    if value is None:
+        return
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "message_id": msg["id"], "value": value,                # 1 = helpful, 0 = not helpful
+        "question": msg.get("question"), "search_query": msg.get("search_query"),
+        "answer": msg["content"], "pages": [s["page"] for s in msg.get("sources", [])], "model": msg.get("model"),
+    }
+    FEEDBACK_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(FEEDBACK_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def show_extras(msg: dict, fresh: bool) -> None:
+    """Cited pages, their passages and feedback under an assistant message."""
+    if msg.get("sources"):
+        pages = sorted({s["page"] for s in msg["sources"]})
+        st.html(ui.cited_pages(pages, fresh))
+        with st.expander(f"Read what the prospectus says on {ui.page_list(pages)}"):
+            for s in msg["sources"]:
+                st.markdown(f"**Page {s['page']}**: {s['context']}")
+                st.text(s["text"])
+    if msg.get("question") and not msg.get("error"):
+        key = f"fb_{msg['id']}"
+        st.feedback("thumbs", key=key, on_change=save_feedback, args=(msg, key))
+
 
 # ---------------------------------------------------------------------------
-# Session State & History
-# ---------------------------------------------------------------------------
-if "history" not in st.session_state:
-    st.session_state.history = []
+st.html(ui.CSS_FILE)
+history = st.session_state.setdefault("history", [])
 
-if "feedbacks" not in st.session_state:
-    st.session_state.feedbacks = set()
-
-# Display chat history
-for i, msg in enumerate(st.session_state.history):
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
-
-        
-        # Display feedback buttons for assistant messages
-        if msg["role"] == "assistant" and i not in st.session_state.feedbacks:
-            col1, col2 = st.columns([1, 10])
-            with col1:
-                if st.button("👍", key=f"up_{i}"):
-                    # Log thumbs up
-                    record = {
-                        "timestamp": datetime.utcnow().isoformat() + "Z",
-                        "message_id": str(uuid.uuid4()),
-                        "value": 1,
-                        "comment": None
-                    }
-                    with open(FEEDBACK_LOG, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(record) + "\n")
-                    st.session_state.feedbacks.add(i)
-                    st.rerun()
-            with col2:
-                if st.button("👎", key=f"down_{i}"):
-                    # Log thumbs down
-                    record = {
-                        "timestamp": datetime.utcnow().isoformat() + "Z",
-                        "message_id": str(uuid.uuid4()),
-                        "value": 0,
-                        "comment": None
-                    }
-                    with open(FEEDBACK_LOG, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(record) + "\n")
-                    st.session_state.feedbacks.add(i)
-                    st.rerun()
-
-# ---------------------------------------------------------------------------
-# Chat Input & RAG Stream Execution
-# ---------------------------------------------------------------------------
-if question := st.chat_input("Ask a question about the UET Prospectus..."):
-    # Add user message to state and display it
-    st.session_state.history.append({"role": "user", "content": question})
-    with st.chat_message("user"):
-        st.markdown(question)
-
-    # We need to collect the response.
-    # Since Streamlit and asyncio don't always mix well across reruns (global client issue),
-    # we collect the full response via asyncio.run and display it.
-    
-    with st.chat_message("assistant"):
-        message_placeholder = st.empty()
-        message_placeholder.markdown("Thinking...")
-        
-        async def fetch_response():
-            full_response = []
-            retrieved_chunks = []
-            try:
-                async for token, chunks in rag_stream(question, history=st.session_state.history[:-1]):
-                    if chunks and not retrieved_chunks:
-                        retrieved_chunks.extend(chunks)
-                    full_response.append(token)
-            except Exception as e:
-                logger.error(f"Error during RAG stream: {e}")
-                full_response.append(f"\n\nError: {e}")
-            return "".join(full_response), retrieved_chunks
-
-        try:
-            answer, sources = asyncio.run(fetch_response())
-        finally:
-            # Reset the global AsyncGroq client to avoid "attached to a different loop" errors
-            # on subsequent Streamlit reruns.
-            rag_chain._groq_client = None
-
-        message_placeholder.markdown(answer)
-        
-        if sources:
-            with st.expander("Sources"):
-                for i, chunk in enumerate(sources, start=1):
-                    st.markdown(f"**📄 Source {i}: {chunk.section_title[:60]} (Page {chunk.page_num})**")
-                    st.text(chunk.text)
-                    
-        st.session_state.history.append({
-            "role": "assistant", 
-            "content": answer
-        })
+with st.container(horizontal=True, vertical_alignment="center"):
+    st.html(ui.header())
+    if history and st.button("New chat"):
+        history.clear()
         st.rerun()
 
-# ---------------------------------------------------------------------------
-# Footer
-# ---------------------------------------------------------------------------
-st.markdown("---")
-st.caption("📖 Knowledge source: Undergraduate Prospectus 2026")
-st.caption("Created by Ubai Kamran")
+opening = st.empty()                # headline and examples, until the first question
+if not history:
+    with opening.container():
+        st.html(ui.hero())
+        ask = st.container()
+        examples = st.container(key="examples")
+
+notice = st.empty()
+try:
+    if not server_state()["ready"]:
+        notice.html(ui.loading())
+    engine = load_engine()
+    notice.empty()
+except Exception as exc:
+    logger.exception("Startup failed")
+    notice.error(f"The app could not start: {exc}")
+    st.stop()
+
+for n, message in enumerate(history, 1):
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+        if message["role"] == "assistant":
+            show_extras(message, fresh=n == len(history))
+
+PROMPT = "Ask about admissions, fees, courses..."
+if history:
+    question = st.chat_input(PROMPT, max_chars=MAX_QUESTION_CHARS)
+else:       # in the page, not pinned: a pinned input makes Streamlit scroll past the headline
+    question = ask.chat_input(PROMPT, max_chars=MAX_QUESTION_CHARS, key="first_question")
+    for i, (example, _) in enumerate(ui.EXAMPLES):
+        if examples.button(example, key=f"example_{i}", width="stretch"):
+            question = example
+
+if question and question.strip():
+    opening.empty()
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"):
+        reply = None
+        progress = st.empty()
+        progress.html(ui.searching())
+        try:
+            reply = engine.answer(question, history)
+            stream = reply.stream()
+            first = next(stream, "")        # keep the progress scale until the answer starts
+            progress.empty()
+            text = st.write_stream(chain([first], stream))
+        except Exception as exc:
+            logger.exception("Could not answer")
+            progress.empty()
+            is_config = isinstance(exc, engine.ConfigError)
+            text = f"⚠️ {exc}" if is_config else "⚠️ Something went wrong. Please try again."
+            st.markdown(text)
+    failed = reply is None or reply.error or text.startswith("⚠️")
+    sources = [] if failed else engine.cited_sources(text, reply.sources)
+    history.append({"role": "user", "content": question, "error": failed})
+    history.append({
+        "role": "assistant", "id": uuid.uuid4().hex, "content": text, "error": failed,
+        "question": reply.question if reply and reply.sources else None,
+        "search_query": reply.search_query if reply else None, "model": reply.model if reply else None,
+        "sources": [{"page": s.page_num, "context": s.context, "text": s.text} for s in sources],
+    })
+    st.rerun()
+
+st.html(ui.footer())

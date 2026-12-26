@@ -1,33 +1,20 @@
-# ============================================================
-# UET Prospectus RAG Pipeline — Python Dependencies
-# Tested on Python 3.13 (Windows)
-# ============================================================
+# UET Prospectus RAG - versions tested on Python 3.13
+# When hosting on Streamlit Community Cloud, choose Python 3.13 under "Advanced settings".
 
-# PDF parsing & table extraction
-pdfplumber>=0.11.0
-pymupdf>=1.24.0           # fitz — page-to-image rendering for OCR fallback
+streamlit==1.59.2               # chat UI (app/style.css depends on this version's page structure)
+groq==1.5.0                     # LLM API
+chromadb==1.5.9                 # vector store
+sentence-transformers==5.6.0    # local embeddings + reranker
+transformers==5.14.0
+numpy==2.5.1
+pymupdf==1.28.0                 # PDF text, fonts and tables
+python-dotenv==1.2.2
 
-# OCR fallback (requires Tesseract binary; see README)
-pytesseract>=0.3.10
-Pillow>=10.4.0
+# On Linux the default torch brings several GB of GPU libraries, too much for a free host.
+torch==2.13.0 ; sys_platform != "linux"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl ; sys_platform == "linux"
 
-# Embeddings (local, no API cost)
-sentence-transformers>=3.3.0
-torch>=2.9.0              # CPU; use the version pip resolves for Python 3.13
-
-# numpy — pin to 2.x so pip picks a pre-built wheel
-numpy>=2.0.0
-
-# Vector store
-chromadb>=0.5.23
-
-# LLM via Groq
-groq>=0.11.0
-
-# Chat UI
-streamlit>=1.40.0
-
-# Utilities
-python-dotenv>=1.0.0
-tiktoken>=0.8.0
-tqdm>=4.67.0
+# Optional: OCR for picture-only pages without a file in data/page_overrides/
+# (also needs the Tesseract program)
+# pytesseract>=0.3.10
+# Pillow>=10.4.0

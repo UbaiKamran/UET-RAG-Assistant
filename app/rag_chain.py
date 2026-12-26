@@ -1,136 +1,220 @@
 """
-app/rag_chain.py
+app/rag_chain.py - one chat turn: understand -> retrieve -> generate.
 
-Orchestrates the full RAG pipeline for a single user turn:
-  1. Retrieve relevant chunks (hybrid retrieval)
-  2. Format context + build prompts
-  3. Call Groq API with streaming
-  4. Yield text tokens for Chainlit streaming display
-
-Also exports a helper to build Chainlit source elements from retrieved chunks.
+answer() returns an Answer whose .stream() yields text as the model writes it.
+Models in config.GROQ_MODELS are tried in order, so a retired or rate-limited
+model does not take the app down.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from typing import AsyncGenerator, List, Optional
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+from itertools import zip_longest
+from typing import Iterator, List, Optional
 
+import groq
 from dotenv import load_dotenv
-from groq import AsyncGroq
 
-from prompts import SYSTEM_PROMPT, build_user_prompt, format_chunks_as_context
-from config import GROQ_MODEL, MAX_TOKENS, TEMPERATURE
+from app.prompts import NOT_FOUND, REWRITE_PROMPT, build_user_prompt, system_prompt
+from config import (GROQ_MODELS, HISTORY_MESSAGES, MAX_QUESTION_CHARS, MAX_TOKENS, REASONING_EFFORT, REQUEST_TIMEOUT,
+                    REWRITE_MODEL, ROOT, TEMPERATURE)
 from retrieval.retriever import RetrievedChunk, retrieve
 
 logger = logging.getLogger(__name__)
-
-# Load env once at import time
-load_dotenv()
-
-_GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-if not _GROQ_API_KEY:
-    raise EnvironmentError(
-        "GROQ_API_KEY is not set.  "
-        "Please add it to your .env file:  GROQ_API_KEY=gsk_..."
-    )
-
-# Lazily-created async client (one per process)
-_groq_client: Optional[AsyncGroq] = None
+load_dotenv(ROOT / ".env")
 
 
-def _get_groq_client() -> AsyncGroq:
-    global _groq_client
-    if _groq_client is None:
-        _groq_client = AsyncGroq(api_key=_GROQ_API_KEY)
-    return _groq_client
+class ConfigError(RuntimeError):
+    """Something the owner of the app has to fix (missing or rejected API key)."""
+
+
+@lru_cache(maxsize=1)
+def get_client() -> groq.Groq:
+    key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if not key or key.startswith("your_"):
+        raise ConfigError("GROQ_API_KEY is not set. Add it to the .env file (see .env.example).")
+    return groq.Groq(api_key=key, timeout=REQUEST_TIMEOUT, max_retries=0)   # we switch model instead
+
+
+def _options(model: str) -> dict:
+    """gpt-oss models think before answering; keep that short and out of the reply."""
+    return {"reasoning_effort": REASONING_EFFORT, "include_reasoning": False} if "gpt-oss" in model else {}
 
 
 # ---------------------------------------------------------------------------
-# Conversation history helpers
+# Understanding the message
 # ---------------------------------------------------------------------------
 
-def build_history_messages(history: List[dict]) -> List[dict]:
-    """
-    Convert session history (list of {role, content} dicts) to Groq message format.
-    Keeps only the last 6 turns to avoid context blowout.
-    """
-    return history[-12:]   # 6 user + 6 assistant turns
+_SMALL_TALK = [
+    (re.compile(r"^(hi+|hello+|hey+|salam|assalam[\w\s-]*|aoa|good (morning|afternoon|evening))[\s!.]*$", re.I),
+     "Hello! 👋 Ask me about UET admissions, merit, fees, seats, departments, faculty or course outlines."),
+    (re.compile(r"^(thanks?( you)?( so much)?|thank u|thx|shukriya|jazak\w*[\w\s]*|ok(ay)?|great|nice)[\s!.]*$", re.I),
+     "You're welcome! Ask me anything else about UET."),
+]
+_FOLLOW_UP = re.compile(
+    r"\b(it|its|they|them|their|he|she|his|her|him|this|that|these|those|there|same|above|previous|also|else|more|"
+    r"what about|how about|and (?:in|at|for|what|the))\b|^(and|or|but|why|then|so)\b", re.I)
+_ROMAN_URDU = re.compile(
+    r"\b(kya|kia|hai|hain|kitn[iea]|kab|kaise|kesy|kahan|kon|kaun|mein|mai|nahi|nahin|chahiye|hoga|hogi|batao|bata|"
+    r"ka|ki|ke|ko|aur|mujhe|liye|karna|sakt[aei])\b", re.I)
 
 
-# ---------------------------------------------------------------------------
-# Main RAG function
-# ---------------------------------------------------------------------------
+def _needs_rewrite(question: str, history: List[dict]) -> bool:
+    if re.search(r"[\u0600-\u06FF]", question) or len(_ROMAN_URDU.findall(question)) >= 2:
+        return True
+    return bool(history) and (len(question.split()) <= 4 or bool(_FOLLOW_UP.search(question)))
 
-async def rag_stream(
-    question: str,
-    history: Optional[List[dict]] = None,
-) -> AsyncGenerator[tuple[str, List[RetrievedChunk]], None]:
-    """
-    Async generator that yields (token_str, chunks) tuples.
 
-    The `chunks` list is yielded exactly ONCE on the first iteration
-    so the caller can display source elements immediately.  Subsequent
-    yields have chunks=[] to keep the protocol simple.
+def _trim(history: List[dict], limit: int = 700) -> List[dict]:
+    """Recent turns only, shortened, and only the fields the API accepts."""
+    return [{"role": m["role"], "content": m["content"][:limit]}
+            for m in history[-HISTORY_MESSAGES:] if m.get("content") and not m.get("error")]
 
-    Parameters
-    ----------
-    question : the user's raw question string
-    history  : list of {role, content} prior turns (can be None)
 
-    Yields
-    ------
-    (token: str, chunks: List[RetrievedChunk])
-    """
-    history = history or []
-
-    # 1. Retrieve context
-    chunks = retrieve(question)
-
-    if not chunks:
-        # Nothing clears threshold — decline gracefully
-        decline_msg = (
-            "This information isn't covered in the prospectus I have access to."
-        )
-        yield (decline_msg, [])
-        return
-
-    # 2. Build prompts
-    context_str  = format_chunks_as_context(chunks)
-    user_message = build_user_prompt(context=context_str, question=question)
-
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    messages.extend(build_history_messages(history))
-    messages.append({"role": "user", "content": user_message})
-
-    # 3. Call Groq with streaming
-    client = _get_groq_client()
-
+def standalone_question(question: str, history: List[dict]) -> str:
+    """Make a follow-up ("what about KSK?") or Urdu message searchable."""
+    if not _needs_rewrite(question, history):
+        return question
+    talk = "\n".join(f"{m['role']}: {m['content']}" for m in _trim(history, 400))
     try:
-        stream = await client.chat.completions.create(
-            model=GROQ_MODEL,
-            messages=messages,
-            max_tokens=MAX_TOKENS,
-            temperature=TEMPERATURE,
-            stream=True,
-        )
+        r = get_client().chat.completions.create(
+            model=REWRITE_MODEL, temperature=0, max_completion_tokens=300, **_options(REWRITE_MODEL),
+            messages=[{"role": "system", "content": REWRITE_PROMPT},
+                      {"role": "user", "content": f"Conversation:\n{talk or '(none)'}\n\nLast message: {question}"}])
+        text = " ".join((r.choices[0].message.content or "").split()).strip(' "')
+        return text[:MAX_QUESTION_CHARS] or question
+    except groq.APIError as exc:
+        logger.warning("Question rewrite failed (%s); searching with the original wording", type(exc).__name__)
+        # Best effort without the LLM: search with the previous question as context
+        previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
+        return f"{previous} {question}".strip()[:MAX_QUESTION_CHARS]
 
-        first = True
-        async for chunk_obj in stream:
-            delta = chunk_obj.choices[0].delta
-            token = delta.content or ""
-            if token:
-                if first:
-                    yield (token, chunks)   # send chunks alongside first token
-                    first = False
-                else:
-                    yield (token, [])
 
-        # If nothing was yielded (empty LLM response)
-        if first:
-            yield ("I was unable to generate a response. Please try again.", chunks)
+_SECOND_PART = re.compile(r"(?:,| and|\?)\s+(?=(?:what|who|when|where|which|how|is|are|does|do|can)\b)", re.I)
 
-    except Exception as exc:
-        logger.error("Groq API error: %s", exc, exc_info=True)
-        error_msg = f"⚠️ API error: {exc}"
-        yield (error_msg, chunks)
+
+def find_passages(query: str) -> List[RetrievedChunk]:
+    """Retrieve; a two-part question ("who is ... and what ...") gets a search for its first part too."""
+    full = retrieve(query)
+    first = _SECOND_PART.split(query, maxsplit=1)
+    if len(first) < 2 or min(len(p.split()) for p in first) < 3:
+        return full
+    merged, seen = [], set()
+    for chunk in [c for pair in zip_longest(retrieve(first[0])[:4], full[:5]) for c in pair if c]:
+        key = (chunk.page_num, chunk.text)
+        if key not in seen:
+            seen.add(key)
+            merged.append(chunk)
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Answering
+# ---------------------------------------------------------------------------
+
+def clean_markers(tokens: Iterator[str]) -> Iterator[str]:
+    """gpt-oss sometimes adds its own tags: drop 【Passage 4】, turn 【p. 197】 into (p. 197)."""
+    held = ""
+    for token in tokens:
+        held += token
+        held = re.sub(r"\s*【([^】]*)】", lambda m: f" ({m[1].strip()})" if _PAGE.search(m[1]) else "", held)
+        # Keep back an unfinished tag, and spaces that may turn out to precede one
+        cut = held.find("【") if "【" in held else len(held)
+        cut = len(held[:cut].rstrip())
+        if cut:
+            yield held[:cut]
+            held = held[cut:]
+    if held:
+        yield held
+
+
+@dataclass
+class Answer:
+    question: str
+    search_query: str = ""
+    sources: List[RetrievedChunk] = field(default_factory=list)
+    model: str = ""
+    error: bool = False
+    _fixed: Optional[str] = None
+    _messages: List[dict] = field(default_factory=list)
+
+    def stream(self) -> Iterator[str]:
+        return clean_markers(self._stream())
+
+    def _stream(self) -> Iterator[str]:
+        if self._fixed is not None:
+            yield self._fixed
+            return
+        reason = "The answer service is unavailable right now. Please try again in a moment."
+        for model in GROQ_MODELS:
+            started = False
+            try:
+                events = get_client().chat.completions.create(
+                    model=model, messages=self._messages, temperature=TEMPERATURE,
+                    max_completion_tokens=MAX_TOKENS, stream=True, **_options(model))
+                finish = None
+                for event in events:
+                    if not event.choices:
+                        continue
+                    finish = event.choices[0].finish_reason or finish
+                    token = event.choices[0].delta.content
+                    if token:
+                        started, self.model = True, model
+                        yield token
+                if started:
+                    if finish == "length":
+                        yield "\n\n*(Answer shortened. Ask about one part for more detail.)*"
+                    return
+                logger.warning("%s returned an empty answer", model)
+            except groq.AuthenticationError as exc:
+                self.error = True
+                raise ConfigError("Groq rejected the API key. Create a new one at console.groq.com/keys "
+                                  "and put it in the .env file.") from exc
+            except groq.RateLimitError:
+                logger.warning("%s is rate-limited", model)
+                reason = "I'm getting a lot of questions right now. Please wait about a minute and try again."
+            except groq.APIConnectionError as exc:
+                logger.warning("Connection problem with %s: %s", model, type(exc).__name__)
+                reason = "I couldn't reach the answer service. Please check the internet connection and try again."
+            except groq.APIError as exc:            # includes 404: model retired
+                logger.error("%s failed: %s", model, exc)
+            if started:
+                self.error = True
+                yield "\n\n*(The connection dropped before the answer finished. Please ask again.)*"
+                return
+        self.error = True
+        yield f"⚠️ {reason}"
+
+
+def answer(question: str, history: Optional[List[dict]] = None) -> Answer:
+    """Prepare the answer to `question`; iterate over .stream() to get the text."""
+    question = question.strip()[:MAX_QUESTION_CHARS]
+    for pattern, reply in _SMALL_TALK:
+        if pattern.match(question):
+            return Answer(question, _fixed=reply)
+
+    history = history or []
+    search_query = standalone_question(question, history)
+    chunks = find_passages(search_query)
+    if not chunks:
+        return Answer(question, search_query, _fixed=NOT_FOUND)
+
+    asked = question if search_query == question else f"{question}\n(meaning: {search_query})"
+    messages = [{"role": "system", "content": system_prompt()}, *_trim(history),
+                {"role": "user", "content": build_user_prompt(chunks, asked)}]
+    return Answer(question, search_query, chunks, _messages=messages)
+
+
+_PAGE = re.compile(r"\bp(?:p|ages?|g)?\.?\s*(\d{1,3}(?:\s*(?:,|and|&|[-–])\s*(?:p\.?\s*)?\d{1,3})*)", re.I)
+
+
+def cited_sources(text: str, sources: List[RetrievedChunk]) -> List[RetrievedChunk]:
+    """The retrieved passages whose page the answer actually cites."""
+    if NOT_FOUND in text:
+        return []
+    pages = {int(n) for group in _PAGE.findall(text) for n in re.findall(r"\d{1,3}", group)}
+    return [s for s in sources if s.page_num in pages]
