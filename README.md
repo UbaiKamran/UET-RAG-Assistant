@@ -37,14 +37,16 @@ prospectus says.
 ## How it works
 
 ```mermaid
-flowchart LR
-    subgraph Indexing
-        A[Prospectus PDF] --> B[Parse headings<br>and tables] --> C[Chunk by campus,<br>department, section] --> D[(ChromaDB)]
+flowchart TB
+    subgraph Index["1. Build the index (once)"]
+        direction LR
+        A[Prospectus PDF] --> B[Parse headings<br>and tables] --> C[Chunk by campus<br>and section] --> D[(ChromaDB)]
     end
-    subgraph Answering
-        Q[Question] --> R[Rewrite follow-ups<br>and Urdu] --> S[Vector search<br>+ BM25] --> T[Cross-encoder<br>re-ranking] --> L[Groq LLM] --> Z[Answer with<br>page numbers]
+    subgraph Answer["2. Answer a question"]
+        direction LR
+        Q[Rewrite Urdu<br>and follow-ups] --> S[Vector search<br>+ BM25] --> T[Re-rank] --> L[Groq LLM<br>cites pages]
     end
-    D --> S
+    Index --> Answer
 ```
 
 | Part | Used here |
