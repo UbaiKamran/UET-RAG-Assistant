@@ -44,9 +44,10 @@ flowchart TB
     end
     subgraph Answer["2. Answer a question"]
         direction LR
-        Q[Rewrite Urdu<br>and follow-ups] --> S[Vector search<br>+ BM25] --> T[Re-rank] --> L[Groq LLM<br>cites pages]
+        Q[Rewrite Urdu<br>and follow-ups] --> S[Vector search<br>+ BM25] --> T[Re-rank] --> L[Groq LLM]
     end
     Index --> Answer
+    Answer --> Z([Reply in the student's language,<br>with page numbers])
 ```
 
 | Part | Used here |
